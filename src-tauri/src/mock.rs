@@ -7,6 +7,7 @@
 
 use chrono::{DateTime, Duration, Timelike, Utc};
 
+use crate::history::Sample;
 use crate::model::{
     AccountLabel, AccountStatus, AccountUsage, BrandTokens, ExtraUsage, LabelKind, ModelUsage,
     Provider, ServiceState, ServiceStatus, Snapshot, Summary, TrendPoint, UsageWindow,
@@ -16,32 +17,37 @@ const WEEK_SECONDS: i64 = 7 * 24 * 60 * 60;
 const FIVE_HOURS_SECONDS: i64 = 5 * 60 * 60;
 
 pub fn snapshot(started_at: DateTime<Utc>, now: DateTime<Utc>) -> Snapshot {
-    // 개인: 페이스와 비슷하게 쓰는 중 (단색)
+    // 개인: 페이스와 비슷하게 쓰는 중 (단색). 지금 20분에 1%p 씩 쓰고 있어서 소진 예측이 회색으로 뜬다
     let personal_weekly = UsageWindow::new(
         58.0,
         Some(started_at + Duration::days(3) + Duration::hours(2)),
         WEEK_SECONDS,
         now,
+        &steady_changes(58.0, 20, 5, now),
     );
-    // 회사: 주 초반인데 많이 씀 → 시간 눈금보다 5%p 이상 앞서서 빨강
+    // 회사: 주 초반인데 많이 씀 → 시간 눈금보다 5%p 이상 앞서서 빨강, 소진 예측도 빨강
     let work_weekly = UsageWindow::new(
         41.0,
         Some(started_at + Duration::days(5) + Duration::hours(9)),
         WEEK_SECONDS,
         now,
+        &steady_changes(41.0, 8, 2, now),
     );
+    // 5시간 창은 이 속도로도 리셋 전에 다 쓰지 않는다 → 예측 없음
     let work_session = UsageWindow::new(
         12.0,
         Some(started_at + Duration::hours(2) + Duration::minutes(40)),
         FIVE_HOURS_SECONDS,
         now,
+        &steady_changes(12.0, 4, 3, now),
     );
-    // Codex: 주 후반, 여유 있음
+    // Codex: 주 후반, 여유 있음. 3시간째 쉬는 중이라 예측 없음
     let codex_weekly = UsageWindow::new(
         55.0,
         Some(started_at + Duration::days(1) + Duration::hours(4)),
         WEEK_SECONDS,
         now,
+        &steady_changes(55.0, 20, 180, now),
     );
 
     let accounts = vec![
@@ -178,6 +184,19 @@ pub fn snapshot(started_at: DateTime<Utc>, now: DateTime<Utc>) -> Snapshot {
     }
 }
 
+/// 가짜 사용률 기록: `minutes` 분마다 1%p 씩 써서 `used` % 가 됐고, 마지막으로 오른 지 `idle` 분 지났다.
+/// 소진 예측이 쉬는 시간을 가리는 데 쓴다.
+fn steady_changes(used: f64, minutes: i64, idle: i64, now: DateTime<Utc>) -> Vec<Sample> {
+    let steps = used as i64;
+    (1..=steps)
+        .map(|k| Sample {
+            at: now - Duration::minutes(idle + minutes * (steps - k)),
+            used_percent: k as f64,
+            resets_at: None,
+        })
+        .collect()
+}
+
 /// 최근 7일 동안 한 시간 간격의 쓴 양을 만든다.
 /// 지난 주기는 `previous_end` % 까지 쌓이고, 리셋 때 0% 로 떨어진 뒤 지금 사용률까지 다시 쌓인다.
 fn recent_trend(window: &UsageWindow, now: DateTime<Utc>, previous_end: f64) -> Vec<TrendPoint> {
@@ -245,6 +264,30 @@ mod tests {
             .map(|a| a.name.as_str())
             .collect();
         assert_eq!(red, vec!["회사"]);
+    }
+
+    #[test]
+    fn mock_shows_a_gray_and_a_red_forecast() {
+        let now = Utc::now();
+        let snap = snapshot(now, now);
+        let forecasts: Vec<(&str, bool)> = snap
+            .accounts
+            .iter()
+            .filter_map(|a| {
+                let weekly = a.weekly.as_ref()?;
+                weekly.runs_out_at?;
+                Some((a.name.as_str(), weekly.ahead_of_pace))
+            })
+            .collect();
+        assert_eq!(forecasts, vec![("개인", false), ("회사", true)]);
+        assert!(
+            snap.accounts[1]
+                .session
+                .as_ref()
+                .unwrap()
+                .runs_out_at
+                .is_none()
+        );
     }
 
     #[test]

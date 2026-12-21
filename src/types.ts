@@ -21,7 +21,7 @@ export interface UsageWindow {
   elapsedPercent: number | null;
   /** 사용량이 시간 진행보다 5%p 이상 앞섬 → 빨강 */
   aheadOfPace: boolean;
-  /** 이 속도면 한도를 다 쓰는 시각. 리셋 전에 바닥날 때만 있다 */
+  /** 쉰 시간을 뺀 쓰던 속도로 계속 쓰면 한도를 다 쓰는 시각. 지금 쓰는 중이고 리셋 전에 바닥날 때만 있다 */
   runsOutAt: string | null;
 }
 

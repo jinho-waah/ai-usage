@@ -18,20 +18,33 @@ import type {
 const HOUR = 3_600_000;
 const WEEK_SECONDS = 7 * 24 * 3600;
 
-function usageWindow(used: number, resetsInHours: number, windowSeconds: number): UsageWindow {
+/**
+ * 가짜 사용량 창. `activity`: `minutes` 분마다 1%p 씩 써 왔고, 마지막으로 오른 지 `idle` 분 지났다.
+ * (주기가 시작된 지 오래돼서, 처음 1%p 앞의 쉰 시간은 30분만 센다고 본다)
+ */
+function usageWindow(
+  used: number,
+  resetsInHours: number,
+  windowSeconds: number,
+  activity: { minutes: number; idle: number },
+): UsageWindow {
   const now = Date.now();
   const resetsAt = now + resetsInHours * HOUR;
   const start = resetsAt - windowSeconds * 1000;
   const elapsedPercent = Math.min(100, Math.max(0, ((now - start) / (windowSeconds * 1000)) * 100));
-  // Rust(model.rs)와 같은 계산: 이 속도면 리셋 전에 다 쓰는지
-  const runsOut = elapsedPercent >= 3 && used * 0.98 > elapsedPercent && used < 100;
+  // Rust(model.rs)와 같은 계산: 쉰 시간을 뺀 쓰던 속도로 계속 쓰면 리셋 전에 다 쓰는지. 30분 넘게 쉬는 중이면 예측 없음
+  const idleLimit = 30;
+  const activeMinutes = idleLimit + (Math.floor(used) - 1) * Math.min(activity.minutes, idleLimit) + activity.idle;
+  const runsOutAt = now + (activeMinutes * 60_000 * (100 - used)) / used;
+  const runsOut =
+    used >= 3 && used < 100 && activity.idle <= idleLimit && runsOutAt < resetsAt - 0.02 * windowSeconds * 1000;
   return {
     usedPercent: used,
     resetsAt: new Date(resetsAt).toISOString(),
     windowSeconds,
     elapsedPercent,
     aheadOfPace: used >= elapsedPercent + 5,
-    runsOutAt: runsOut ? new Date(start + ((now - start) * 100) / used).toISOString() : null,
+    runsOutAt: runsOut ? new Date(runsOutAt).toISOString() : null,
   };
 }
 
@@ -74,9 +87,10 @@ function recentTrend(
 }
 
 export function mockSnapshot(): Snapshot {
-  const personalWeekly = usageWindow(58, 74, WEEK_SECONDS);
-  const workWeekly = usageWindow(41, 129, WEEK_SECONDS);
-  const codexWeekly = usageWindow(55, 28, WEEK_SECONDS);
+  // Rust(mock.rs)와 같은 모습: 개인은 회색 예측, 회사는 빨간 예측, Codex 는 쉬는 중이라 예측 없음
+  const personalWeekly = usageWindow(58, 74, WEEK_SECONDS, { minutes: 20, idle: 5 });
+  const workWeekly = usageWindow(41, 129, WEEK_SECONDS, { minutes: 8, idle: 2 });
+  const codexWeekly = usageWindow(55, 28, WEEK_SECONDS, { minutes: 20, idle: 180 });
 
   const accounts: AccountUsage[] = [
     {
@@ -108,7 +122,7 @@ export function mockSnapshot(): Snapshot {
       color: "#6A9BCC",
       plan: "Pro",
       weekly: workWeekly,
-      session: usageWindow(12, 2.67, 5 * 3600),
+      session: usageWindow(12, 2.67, 5 * 3600, { minutes: 4, idle: 3 }),
       models: [],
       extra: null,
       apiCost: null,

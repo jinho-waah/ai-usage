@@ -253,7 +253,7 @@ function UsageRow({
         ) : (
           t("notUsedYet")
         )}
-        {/* 주기 초반이라 아직 예측을 못 할 때만 짧게 알린다 (예측이 있으면 아래 줄이 대신한다) */}
+        {/* 쉬는 중이거나 아직 덜 써서 예측이 없을 때만 짧게 알린다 (예측이 있으면 아래 줄이 대신한다) */}
         {window.aheadOfPace && !window.runsOutAt && window.usedPercent < 100 && (
           <span className="warn-text"> · {t("aheadOfPace")}</span>
         )}
@@ -264,7 +264,7 @@ function UsageRow({
 }
 
 /**
- * 한도 아래의 예측 한 줄: 이 속도면 리셋 전에 바닥날 때만, 언제쯤 다 쓰는지 알려 준다.
+ * 한도 아래의 예측 한 줄: 지금 쓰는 속도(쉰 시간 뺌)면 리셋 전에 바닥날 때만, 언제쯤 다 쓰는지 알려 준다.
  * 페이스보다 5%p 넘게 앞서면 빨강. 여유가 있으면 아무것도 띄우지 않는다.
  */
 function Forecast({ window, now }: { window: UsageWindow; now: number }) {

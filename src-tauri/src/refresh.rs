@@ -8,10 +8,11 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::accounts::Account;
 use crate::claude::{SESSION_SECONDS, WEEK_SECONDS};
 use crate::codex::{self, ApiOutcome};
-use crate::history::WindowKind;
+use crate::history::{History, Sample, WindowKind};
 use crate::menubar::MenubarModel;
 use crate::model::{
-    AccountStatus, AccountUsage, BrandTokens, Provider, Snapshot, Summary, TrendPoint, UsageWindow,
+    AccountStatus, AccountUsage, BrandTokens, Provider, RawWindow, Snapshot, Summary, TrendPoint,
+    UsageWindow,
 };
 use crate::state::{AccountData, AppState};
 use crate::{claude_web, mock, tokens};
@@ -233,8 +234,9 @@ pub fn publish(app: &AppHandle) -> Snapshot {
         let data = state.account_data.lock().unwrap().clone();
         let accounts = state.accounts();
         let trends = trends(&state, &accounts, &data, now);
+        let changes = cycle_changes(state.history.as_ref(), &accounts, &data, now);
         let summary = state.summary.lock().unwrap().clone();
-        build_snapshot(&accounts, &data, &trends, summary, now)
+        build_snapshot(&accounts, &data, &trends, &changes, summary, now)
     };
     *state.snapshot.lock().unwrap() = snapshot.clone();
     update_menubar(app);
@@ -256,18 +258,72 @@ pub fn emit_to_popover<S: serde::Serialize + Clone>(app: &AppHandle, event: &str
     }
 }
 
+/// 계정 하나의 이번 주기 사용률 기록 (주간, 5시간). 소진 예측에서 쉰 시간을 가리는 데 쓴다.
+#[derive(Debug, Clone, Default)]
+pub struct CycleChanges {
+    pub weekly: Vec<Sample>,
+    pub session: Vec<Sample>,
+}
+
+/// 계정마다 이번 주기의 사용률 기록을 읽는다. 리셋 시각을 모르는 창은 읽지 않는다.
+fn cycle_changes(
+    history: Option<&History>,
+    accounts: &[Account],
+    data: &HashMap<String, AccountData>,
+    now: DateTime<Utc>,
+) -> HashMap<String, CycleChanges> {
+    let Some(history) = history else {
+        return HashMap::new();
+    };
+    let read = |account_id: &str, kind: WindowKind, window: Option<&RawWindow>, seconds: i64| {
+        window
+            .and_then(|window| window.resets_at)
+            .and_then(|resets_at| {
+                let started_at = resets_at - chrono::Duration::seconds(seconds);
+                history
+                    .samples(account_id, kind, Some(started_at), now)
+                    .ok()
+            })
+            .unwrap_or_default()
+    };
+    accounts
+        .iter()
+        .filter_map(|account| {
+            let usage = data.get(&account.id)?.usage.as_ref()?;
+            let changes = CycleChanges {
+                weekly: read(
+                    &account.id,
+                    WindowKind::Weekly,
+                    usage.weekly.as_ref(),
+                    WEEK_SECONDS,
+                ),
+                session: read(
+                    &account.id,
+                    WindowKind::Session,
+                    usage.session.as_ref(),
+                    SESSION_SECONDS,
+                ),
+            };
+            Some((account.id.clone(), changes))
+        })
+        .collect()
+}
+
 /// 계정 목록과 조회 결과로 화면에 보낼 스냅샷을 만든다.
 pub fn build_snapshot(
     accounts: &[Account],
     data: &HashMap<String, AccountData>,
     trends: &HashMap<String, CycleTrend>,
+    changes: &HashMap<String, CycleChanges>,
     summary: Summary,
     now: DateTime<Utc>,
 ) -> Snapshot {
+    let no_changes = CycleChanges::default();
     let accounts = accounts
         .iter()
         .map(|account| {
             let data = data.get(&account.id).cloned().unwrap_or_default();
+            let changes = changes.get(&account.id).unwrap_or(&no_changes);
             let usage = data.usage.unwrap_or_default();
             let status = data.status.unwrap_or(
                 if account.provider == Provider::Claude && account.org_id.is_none() {
@@ -285,10 +341,22 @@ pub fn build_snapshot(
                 color: account.color.clone(),
                 plan: data.plan.clone().or_else(|| account.plan.clone()),
                 weekly: usage.weekly.map(|window| {
-                    UsageWindow::new(window.percent, window.resets_at, WEEK_SECONDS, now)
+                    UsageWindow::new(
+                        window.percent,
+                        window.resets_at,
+                        WEEK_SECONDS,
+                        now,
+                        &changes.weekly,
+                    )
                 }),
                 session: usage.session.map(|window| {
-                    UsageWindow::new(window.percent, window.resets_at, SESSION_SECONDS, now)
+                    UsageWindow::new(
+                        window.percent,
+                        window.resets_at,
+                        SESSION_SECONDS,
+                        now,
+                        &changes.session,
+                    )
                 }),
                 models: usage.models,
                 extra: data.extra,
@@ -636,6 +704,7 @@ mod tests {
             &[logged_out, logged_in],
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             Summary::default(),
             Utc::now(),
         );
@@ -667,10 +736,73 @@ mod tests {
                 ..AccountData::default()
             },
         );
-        let snapshot = build_snapshot(&[account], &data, &HashMap::new(), Summary::default(), now);
+        let snapshot = build_snapshot(
+            &[account],
+            &data,
+            &HashMap::new(),
+            &HashMap::new(),
+            Summary::default(),
+            now,
+        );
         let weekly = snapshot.accounts[0].weekly.as_ref().unwrap();
         assert!((weekly.elapsed_percent.unwrap() - 50.0).abs() < 0.1);
         assert!(weekly.ahead_of_pace);
+    }
+
+    #[test]
+    fn forecast_reads_this_cycle_history_of_each_window() {
+        let now = Utc::now();
+        let mut account = Account::new_claude(&[]);
+        account.org_id = Some("org".into());
+        let weekly_reset = now + Duration::hours(14);
+        let history = History::in_memory().unwrap();
+        // 주간: 10분에 1%p 씩 40% 까지 썼고 마지막으로 오른 때가 지금. 5시간 창은 기록이 없다.
+        for k in 1..=40 {
+            let sample = Sample {
+                at: now - Duration::minutes(10 * (40 - k)),
+                used_percent: k as f64,
+                resets_at: Some(weekly_reset),
+            };
+            history
+                .record(&account.id, WindowKind::Weekly, &sample, "live")
+                .unwrap();
+        }
+        let mut data = HashMap::new();
+        data.insert(
+            account.id.clone(),
+            AccountData {
+                usage: Some(UsageReading {
+                    weekly: Some(RawWindow {
+                        percent: 40.0,
+                        resets_at: Some(weekly_reset),
+                    }),
+                    session: Some(RawWindow {
+                        percent: 40.0,
+                        resets_at: Some(now + Duration::hours(4)),
+                    }),
+                    models: vec![],
+                }),
+                status: Some(AccountStatus::Ok),
+                updated_at: Some(now),
+                ..AccountData::default()
+            },
+        );
+        let accounts = [account];
+        let changes = cycle_changes(Some(&history), &accounts, &data, now);
+        let snapshot = build_snapshot(
+            &accounts,
+            &data,
+            &HashMap::new(),
+            &changes,
+            Summary::default(),
+            now,
+        );
+        let usage = &snapshot.accounts[0];
+        // 쓴 시간 7시간(첫 1%p 30분 + 10분 × 39) → 남은 60% 는 10.5시간 뒤에 바닥난다
+        let weekly = usage.weekly.as_ref().unwrap().runs_out_at.unwrap();
+        assert_eq!((weekly - now).num_minutes(), 630);
+        // 5시간 창은 자기 기록이 없어서 예측하지 않는다 (주간 기록을 쓰면 안 된다)
+        assert_eq!(usage.session.as_ref().unwrap().runs_out_at, None);
     }
 
     #[test]
@@ -690,6 +822,7 @@ mod tests {
         let snapshot = build_snapshot(
             &[claude, codex],
             &data,
+            &HashMap::new(),
             &HashMap::new(),
             Summary::default(),
             Utc::now(),
