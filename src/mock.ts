@@ -305,22 +305,11 @@ export function mockHistory(range: HistoryRange): HistoryData {
       }),
   );
 
-  // 5시간 한도가 있는 계정(회사)만
-  const sessionAccount = accounts[1];
-  const random = seeded(99);
-  const sessionPoints: TrendPoint[] = [];
-  for (let at = Math.max(rangeStart, now - 3 * DAY); at <= now; at += HOUR) {
-    const inWindow = Math.floor((at / HOUR) % 5);
-    const percent = inWindow === 0 ? 0 : Math.min(100, Math.round(inWindow * 18 * (0.6 + random())));
-    sessionPoints.push({ at: new Date(at).toISOString(), percent });
-  }
-
   return {
     accounts,
     rangeStart: new Date(rangeStart).toISOString(),
     rangeEnd: new Date(now).toISOString(),
     weekly,
-    session: sessionAccount ? [{ accountId: sessionAccount.id, points: sessionPoints, resets: [] }] : [],
     cycles,
   };
 }

@@ -37,7 +37,7 @@ function usePrefersDark(): boolean {
   return dark;
 }
 
-/** 히스토리 창: 주간·5시간 사용률 추이와 주간 주기 비교 */
+/** 히스토리 창: 주간 사용률 추이와 주간 주기 비교 */
 export function HistoryApp() {
   const [range, setRange] = useState<HistoryRange>("7d");
   const [data, setData] = useState<HistoryData | null>(null);
@@ -99,7 +99,7 @@ export function HistoryApp() {
 
       {error && <p className="error-text">{`${t("loadFailed")}: ${error}`}</p>}
 
-      {data && data.weekly.length === 0 && data.session.length === 0 ? (
+      {data && data.weekly.length === 0 ? (
         <p className="history-empty">{t("noHistory")}</p>
       ) : (
         data && (
@@ -112,9 +112,6 @@ export function HistoryApp() {
               colorOf={colorOf}
               withResets
             />
-            {data.session.length > 0 && (
-              <TrendCard title={t("sessionUsage")} data={data} series={data.session} show={show} colorOf={colorOf} />
-            )}
             <CyclesCard data={data} show={show} colorOf={colorOf} />
           </>
         )

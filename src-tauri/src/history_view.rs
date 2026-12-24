@@ -49,7 +49,6 @@ pub struct HistoryData {
     pub range_start: DateTime<Utc>,
     pub range_end: DateTime<Utc>,
     pub weekly: Vec<HistorySeries>,
-    pub session: Vec<HistorySeries>,
     pub cycles: Vec<HistoryCycle>,
 }
 
@@ -162,7 +161,6 @@ pub fn build(
 
     // 3. 계정별 추이와 주기
     let mut weekly = Vec::new();
-    let mut session = Vec::new();
     let mut cycles = Vec::new();
     for (account, spans) in &weekly_spans {
         let (points, resets) = weekly_series(spans, range_start, now);
@@ -171,27 +169,6 @@ pub fn build(
                 account_id: account.id.clone(),
                 points,
                 resets,
-            });
-        }
-
-        let session_samples =
-            history.samples(&account.id, WindowKind::Session, Some(range_start), now)?;
-        let session_points = clip(
-            session_samples
-                .iter()
-                .map(|sample| TrendPoint {
-                    at: sample.at,
-                    percent: sample.used_percent,
-                })
-                .collect(),
-            range_start,
-            now,
-        );
-        if !session_points.is_empty() {
-            session.push(HistorySeries {
-                account_id: account.id.clone(),
-                points: session_points,
-                resets: Vec::new(),
             });
         }
 
@@ -227,7 +204,6 @@ pub fn build(
         range_start,
         range_end: now,
         weekly,
-        session,
         cycles,
     })
 }

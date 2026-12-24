@@ -209,7 +209,6 @@ export interface HistoryData {
   rangeStart: string;
   rangeEnd: string;
   weekly: HistorySeries[];
-  session: HistorySeries[];
   cycles: HistoryCycle[];
 }
 
