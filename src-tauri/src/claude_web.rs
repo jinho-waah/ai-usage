@@ -8,7 +8,7 @@
 //! 사용량 조회는 그 웹뷰 안에서 `fetch` 로 한다. 실제 브라우저 엔진이 요청을 보내므로
 //! 원본 앱이 겪은 Cloudflare 오류(앱이 직접 요청을 보낼 때 생김)를 줄일 수 있다.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use tauri::{AppHandle, Manager, Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -83,16 +83,27 @@ pub async fn refresh_account(app: &AppHandle, account: &Account) {
         return;
     };
 
-    let window = match ensure_window(app, account, false) {
+    let id = short_id(&account.id);
+    let mut window = match ensure_window(app, account, false) {
         Ok(window) => window,
-        Err(message) => return set_error(&state, &account.id, message),
+        Err(message) => {
+            diag_log!("usage {id}: 웹뷰를 만들지 못함: {message}");
+            return set_error(&state, &account.id, message);
+        }
     };
+    let ready_started = Instant::now();
     if let Err(message) = ensure_ready(&window).await {
+        diag_log!(
+            "usage {id}: {message} ({:.1}초)",
+            ready_started.elapsed().as_secs_f64()
+        );
         return set_error(&state, &account.id, message);
     }
+    let ready_seconds = ready_started.elapsed().as_secs_f64();
 
     let now = Utc::now();
     let usage_path = format!("/api/organizations/{org_id}/usage");
+    let fetch_started = Instant::now();
     let mut outcome = fetch(&window, &usage_path).await;
     // 페이지가 막 바뀌는 중이라 요청이 끊겼으면 한 번만 다시 시도한다.
     if matches!(&outcome, FetchOutcome::Failed(message) if message.contains("Load failed")) {
@@ -101,7 +112,34 @@ pub async fn refresh_account(app: &AppHandle, account: &Account) {
             outcome = fetch(&window, &usage_path).await;
         }
     }
-    dev_log!("usage {}: {}", short_id(&account.id), describe(&outcome));
+    if !matches!(outcome, FetchOutcome::Json(_)) {
+        diag_log!(
+            "usage {id}: {} (페이지 준비 {ready_seconds:.1}초, 조회 {:.1}초)",
+            describe(&outcome),
+            fetch_started.elapsed().as_secs_f64()
+        );
+    }
+    // 응답이 멈췄으면 웹뷰를 새로 만들어서 한 번 더 시도한다.
+    // 멈춘 페이지·요청을 버리고 새 페이지에서 다시 연결하므로, 다음 1분을 기다리지 않고 바로 회복할 수 있다.
+    if is_slow(&outcome) && !state.is_logging_in(&account.id) {
+        let retry_started = Instant::now();
+        outcome = match rebuild_window(app, account).await {
+            Ok(new_window) => {
+                window = new_window;
+                match ensure_ready(&window).await {
+                    Ok(()) => fetch(&window, &usage_path).await,
+                    Err(message) => FetchOutcome::Failed(message),
+                }
+            }
+            Err(message) => FetchOutcome::Failed(message),
+        };
+        diag_log!(
+            "usage {id}: 웹뷰를 새로 만들어 다시 시도 → {} ({:.1}초)",
+            describe(&outcome),
+            retry_started.elapsed().as_secs_f64()
+        );
+    }
+    dev_log!("usage {id}: {}", describe(&outcome));
     match outcome {
         FetchOutcome::Json(value) => match claude::parse_usage(&value) {
             Ok(usage) => state.update_data(&account.id, |data| {
@@ -206,6 +244,29 @@ fn describe(outcome: &FetchOutcome) -> String {
         FetchOutcome::Challenge => "cloudflare challenge".to_string(),
         FetchOutcome::Failed(message) => format!("failed: {message}"),
     }
+}
+
+/// 응답이 제한 시간 안에 오지 않은 실패인지
+/// (claude.ai 요청이 15초 안에 끝나지 않았거나, 웹뷰가 20초 안에 답하지 않았을 때)
+fn is_slow(outcome: &FetchOutcome) -> bool {
+    matches!(outcome, FetchOutcome::Failed(message)
+        if message == claude::SLOW_RESPONSE || message.contains("너무 늦어요"))
+}
+
+/// 계정의 숨은 웹뷰 창을 닫고 새로 만든다. 쿠키 저장소는 그대로라 로그인은 유지된다.
+async fn rebuild_window(app: &AppHandle, account: &Account) -> Result<WebviewWindow, String> {
+    let label = account.window_label();
+    if let Some(window) = app.get_webview_window(&label) {
+        window.destroy().map_err(|error| error.to_string())?;
+    }
+    // 같은 이름의 창은 이전 창이 완전히 닫힌 뒤에야 만들 수 있다.
+    for _ in 0..30 {
+        if app.get_webview_window(&label).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    ensure_window(app, account, false)
 }
 
 fn set_error(state: &AppState, account_id: &str, message: String) {
@@ -371,7 +432,10 @@ async fn ensure_ready<R: Runtime>(window: &WebviewWindow<R>) -> Result<(), Strin
     }
     let url = IDLE_URL.parse().map_err(|error| format!("{error}"))?;
     window.navigate(url).map_err(|error| error.to_string())?;
-    for _ in 0..40 {
+    // 웹뷰가 멈춰 있으면 확인 한 번이 20초까지 걸린다. 전체를 30초로 끊어서
+    // 한 계정 때문에 다른 계정 조회까지 오래 밀리지 않게 한다.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(30) {
         tokio::time::sleep(Duration::from_millis(500)).await;
         if run_js(window, claude::READY_SCRIPT, &[])
             .await

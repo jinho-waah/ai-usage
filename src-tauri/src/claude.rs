@@ -233,8 +233,14 @@ pub enum FetchOutcome {
     Failed(String),
 }
 
+/// claude.ai 가 제한 시간 안에 답하지 않았을 때의 오류 문구 (다시 시도할지 판단할 때도 쓴다)
+pub const SLOW_RESPONSE: &str = "claude.ai 응답이 너무 늦어요";
+
 pub fn classify(result: &FetchResult) -> FetchOutcome {
     if let Some(error) = &result.error {
+        if error == FETCH_TIMEOUT_ERROR {
+            return FetchOutcome::Failed(SLOW_RESPONSE.to_string());
+        }
         return FetchOutcome::Failed(format!("네트워크 오류: {error}"));
     }
     let is_json = result
@@ -261,15 +267,25 @@ pub fn classify(result: &FetchResult) -> FetchOutcome {
 
 /// 웹뷰 안에서 실행할 자바스크립트: `url` 을 가져와서 상태 코드와 본문을 JSON 문자열로 돌려준다.
 /// (`url` 은 Rust 가 인자로 넘겨준다. 코드 문자열에 직접 끼워 넣지 않으므로 안전하다.)
+///
+/// 15초 안에 본문까지 다 받지 못하면 요청을 취소하고 `error: "timeout"` 을 돌려준다.
+/// 취소하지 않으면 멈춘 요청이 웹뷰 안에 계속 남는다. (Rust 쪽 20초 제한은 웹뷰 자체가 멈췄을 때를 위한 것)
 pub const FETCH_SCRIPT: &str = r#"
+const controller = new AbortController();
+const timer = setTimeout(() => controller.abort(), 15000);
 try {
-  const response = await fetch(url, { credentials: "include", headers: { accept: "application/json" } });
+  const response = await fetch(url, { credentials: "include", headers: { accept: "application/json" }, signal: controller.signal });
   const body = await response.text();
   return JSON.stringify({ status: response.status, contentType: response.headers.get("content-type"), body: body.slice(0, 500000), error: null });
 } catch (error) {
-  return JSON.stringify({ status: 0, contentType: null, body: "", error: String(error) });
+  return JSON.stringify({ status: 0, contentType: null, body: "", error: controller.signal.aborted ? "timeout" : String(error) });
+} finally {
+  clearTimeout(timer);
 }
 "#;
+
+/// `FETCH_SCRIPT` 가 시간 초과로 요청을 취소했을 때 돌려주는 `error` 값
+const FETCH_TIMEOUT_ERROR: &str = "timeout";
 
 /// 웹뷰가 지금 어느 페이지를 얼마나 열었는지 확인하는 자바스크립트 ("claude.ai|/robots.txt|complete")
 pub const READY_SCRIPT: &str =
@@ -487,5 +503,15 @@ mod tests {
             error: Some("TypeError".into()),
         };
         assert!(matches!(classify(&offline), FetchOutcome::Failed(_)));
+        let timed_out = FetchResult {
+            status: 0,
+            content_type: None,
+            body: String::new(),
+            error: Some("timeout".into()),
+        };
+        assert_eq!(
+            classify(&timed_out),
+            FetchOutcome::Failed(SLOW_RESPONSE.to_string())
+        );
     }
 }

@@ -16,12 +16,20 @@ macro_rules! dev_log {
     };
 }
 
+/// 설치된 앱에서도 남는 진단 로그 (`diag.rs`). 실패와 복구만 남긴다.
+macro_rules! diag_log {
+    ($($arg:tt)*) => {
+        crate::diag::log(&format!($($arg)*))
+    };
+}
+
 mod accounts;
 mod alerts;
 mod api_cost;
 mod claude;
 mod claude_web;
 mod codex;
+mod diag;
 mod history;
 mod history_view;
 mod legacy;
@@ -505,6 +513,10 @@ pub fn run() {
             // Dock 아이콘 없이 메뉴바에만 있는 앱으로 동작
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            if let Ok(log_dir) = app.path().app_log_dir() {
+                diag::init(log_dir);
+            }
 
             let config_dir = app.path().app_config_dir()?;
             let settings_path: PathBuf = config_dir.join("settings.json");
