@@ -128,6 +128,7 @@ cd src-tauri && cargo test
 |---|---|
 | 계정 목록, 설정 | `~/Library/Application Support/io.github.jinho-waah.ai-usage/accounts.json`, `settings.json` (비밀값 없음) |
 | 사용률 기록, 누적 토큰 | 같은 폴더의 `usage.db` (SQLite, 지우지 않고 계속 쌓음) |
+| 메뉴바 그림 | 같은 폴더의 `menubar.png` (그림이 바뀔 때마다 새로 씀, 메뉴바 아이콘을 모아 보여 주는 Bar Folder가 읽음) |
 | claude.ai 로그인 쿠키 | 계정마다 따로: `~/Library/WebKit/<앱 ID>/WebsiteDataStore/<계정 ID>/` |
 | Admin API 키 | macOS 키체인 (`io.github.jinho-waah.ai-usage`, 계정마다 `admin-api-key:<계정 ID>`) |
 | 누적 토큰의 원본 | Claude Code 로그 `~/.claude/projects`, Codex 로그 `~/.codex/sessions` (읽기만 함) |

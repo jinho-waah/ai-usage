@@ -355,13 +355,42 @@ fn draw_bar(
     .fill();
 }
 
+/// 메뉴바 그림을 파일로도 남긴다.
+///
+/// 아이콘이 메뉴바에서 감춰져 있으면 macOS 는 위의 그리기 함수를 부르지 않아서, 바뀐 모습을 볼 길이 없다.
+/// 이 파일이 있으면 아이콘을 모아 보여 주는 앱(Bar Folder)이 지금 모습을 바로 보여 줄 수 있다.
+/// 배경 없이, 어두운 화면에 맞춘 색으로 그린다.
+pub fn save_picture(model: &MenubarModel, path: &Path) -> Result<(), String> {
+    let png = render_png(model, true, None)?;
+    // 쓰다 만 파일이 읽히지 않게 다 쓴 다음 이름을 바꾼다.
+    let unfinished = path.with_extension("tmp");
+    std::fs::write(&unfinished, png)
+        .and_then(|()| std::fs::rename(&unfinished, path))
+        .map_err(|error| error.to_string())
+}
+
 /// 개발용: 메뉴바 이미지를 라이트 또는 다크 배경 위에 그려 PNG 파일로 저장한다.
 /// (`cargo run --example render_menubar` 에서 쓴다. 앱 동작과는 무관하다.)
 pub fn render_preview_png(model: &MenubarModel, dark: bool, path: &Path) -> Result<(), String> {
+    let background = if dark {
+        (0.17, 0.17, 0.19)
+    } else {
+        (0.92, 0.92, 0.93)
+    };
+    let png = render_png(model, dark, Some(background))?;
+    std::fs::write(path, png).map_err(|error| error.to_string())
+}
+
+/// 메뉴바 이미지를 레티나 해상도의 PNG 로 만든다. 배경색을 주면 여백을 두고 그 위에 그린다.
+fn render_png(
+    model: &MenubarModel,
+    dark: bool,
+    background: Option<(f64, f64, f64)>,
+) -> Result<Vec<u8>, String> {
     let image = build_image(model);
     let size = image.size();
     let scale = 2.0; // 레티나 해상도
-    let padding = 6.0;
+    let padding = if background.is_some() { 6.0 } else { 0.0 };
     let (width, height) = (size.width + padding * 2.0, size.height + padding * 2.0);
 
     let bitmap = unsafe {
@@ -398,17 +427,14 @@ pub fn render_preview_png(model: &MenubarModel, dark: bool, path: &Path) -> Resu
     NSGraphicsContext::setCurrentContext(Some(&context));
     let image_ref: &NSImage = &image;
     let draw_block = StackBlock::new(move || {
-        let (r, g, b) = if dark {
-            (0.17, 0.17, 0.19)
-        } else {
-            (0.92, 0.92, 0.93)
-        };
-        NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0).setFill();
-        NSBezierPath::bezierPathWithRect(NSRect::new(
-            NSPoint::new(0.0, 0.0),
-            NSSize::new(width, height),
-        ))
-        .fill();
+        if let Some((r, g, b)) = background {
+            NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0).setFill();
+            NSBezierPath::bezierPathWithRect(NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(width, height),
+            ))
+            .fill();
+        }
         image_ref.drawInRect(NSRect::new(NSPoint::new(padding, padding), size));
     });
     appearance.performAsCurrentDrawingAppearance(&draw_block);
@@ -419,5 +445,39 @@ pub fn render_preview_png(model: &MenubarModel, dark: bool, path: &Path) -> Resu
         bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }
     .ok_or("PNG 로 바꾸지 못했어요")?;
-    std::fs::write(path, png.to_vec()).map_err(|error| error.to_string())
+    Ok(png.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock;
+    use crate::settings::Settings;
+    use chrono::Utc;
+    use objc2_foundation::NSData;
+
+    #[test]
+    fn saved_picture_has_no_background_and_replaces_the_old_one() {
+        let now = Utc::now();
+        let model = MenubarModel::from_snapshot(&mock::snapshot(now, now), &Settings::default());
+        let dir = std::env::temp_dir().join(format!("ai-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("menubar.png");
+        std::fs::write(&path, "old").unwrap();
+
+        save_picture(&model, &path).unwrap();
+
+        let png = std::fs::read(&path).unwrap();
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|file| file.unwrap().file_name())
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(names, ["menubar.png"]);
+        let bitmap = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&png)).unwrap();
+        let size = build_image(&model).size();
+        assert_eq!(bitmap.pixelsWide(), (size.width * 2.0) as isize);
+        assert_eq!(bitmap.pixelsHigh(), (size.height * 2.0) as isize);
+        assert_eq!(bitmap.colorAtX_y(0, 0).unwrap().alphaComponent(), 0.0);
+    }
 }

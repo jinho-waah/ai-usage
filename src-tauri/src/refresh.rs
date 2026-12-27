@@ -596,12 +596,19 @@ pub fn update_menubar(app: &AppHandle) {
 
     #[cfg(target_os = "macos")]
     {
+        // 데모는 가짜 데이터라서 파일로 남기지 않는다.
+        let picture = (!state.demo).then(|| state.settings_path.with_file_name("menubar.png"));
         // Tauri 가 감싸고 있는 실제 macOS 메뉴바 객체를 메인 스레드에서 꺼내 그림을 바꿔 끼운다.
         let _ = tray.with_inner_tray_icon(move |inner| {
             if let (Some(status_item), Some(mtm)) =
                 (inner.ns_status_item(), objc2::MainThreadMarker::new())
             {
                 crate::menubar::macos::apply(&status_item, &model, mtm);
+            }
+            if let Some(path) = picture
+                && let Err(error) = crate::menubar::macos::save_picture(&model, &path)
+            {
+                diag_log!("메뉴바 그림을 파일로 남기지 못함: {error}");
             }
             // 툴팁을 다시 넣으면 클릭 영역이 새 아이콘 크기에 맞춰진다. (같은 자리에서 해서 메인 스레드를 한 번만 다녀온다)
             let _ = inner.set_tooltip(Some("AI Usage"));
