@@ -596,6 +596,7 @@ pub fn run() {
                 db_path,
                 summary: Mutex::new(Summary::default()),
                 token_scan: tokio::sync::Mutex::new(None),
+                sync_running: tokio::sync::Mutex::new(()),
                 menubar_model: Mutex::new(None),
                 login_misses: Mutex::new(HashMap::new()),
                 admin_keys: Mutex::new(admin_keys),

@@ -29,7 +29,11 @@ const FORMAT: u32 = 1;
 const SYNC_SOURCE_PREFIX: &str = "sync:";
 
 /// iCloud Drive 안의 이 앱 폴더. iCloud Drive 를 쓰지 않는 Mac 이면 `None`.
+/// 시험할 때는 `AI_USAGE_SYNC_DIR` 로 다른 폴더를 쓸 수 있다.
 pub fn default_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("AI_USAGE_SYNC_DIR") {
+        return Some(PathBuf::from(dir));
+    }
     let home = PathBuf::from(std::env::var("HOME").ok()?);
     let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
     icloud.is_dir().then(|| icloud.join("AI Usage"))
@@ -619,6 +623,87 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM usage_samples", [], |row| row.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    /// iCloud 접근 허용 창이 떠 있으면 macOS 는 그 폴더 읽기를 답할 때까지 붙잡아 둔다.
+    /// 읽으면 멈추는 FIFO 로 그 상황을 흉내 내서, 합치기가 멈춰 있는 동안에도
+    /// 같은 DB 에 토큰 집계를 쓸 수 있는지(합치기가 DB 를 잠그고 있지 않은지) 본다.
+    #[test]
+    fn a_stuck_sync_does_not_hold_up_token_counting() {
+        use std::io::Write;
+        let root = temp_dir("stuck");
+        let db_path = root.join("usage.db");
+        let sync_dir = root.join("icloud");
+        fs::create_dir_all(sync_dir.join("devices")).unwrap();
+        let fifo = sync_dir.join("devices/other-mac.json");
+        assert!(
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let stuck = {
+            let (db_path, sync_dir) = (db_path.clone(), sync_dir.clone());
+            std::thread::spawn(move || {
+                let mut connection = Connection::open(&db_path).unwrap();
+                sync(&mut connection, &sync_dir, "MacBook", &[])
+            })
+        };
+        // 합치기가 내보내기를 마치고 FIFO 읽기에서 멈출 때까지 기다린다
+        let own_file = |dir: &Path| {
+            fs::read_dir(dir.join("devices"))
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name() != "other-mac.json")
+        };
+        for _ in 0..100 {
+            if own_file(&sync_dir) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(own_file(&sync_dir), "내보내기는 먼저 끝난다");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            !stuck.is_finished(),
+            "합치기는 FIFO 를 읽다가 멈춰 있어야 한다"
+        );
+
+        // 멈춰 있는 동안 토큰 집계가 같은 DB 에 쓰고 합계를 읽을 수 있다
+        let logs = root.join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let line = serde_json::json!({
+            "type": "assistant", "timestamp": "2026-12-28T10:00:00Z", "cwd": "/w",
+            "sessionId": "s1", "requestId": "r1",
+            "message": { "id": "m1", "model": "claude-opus-5-5",
+                "usage": { "input_tokens": 7, "output_tokens": 5,
+                           "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 } }
+        });
+        fs::write(logs.join("session.jsonl"), format!("{line}\n")).unwrap();
+        let started = std::time::Instant::now();
+        crate::tokens::scan(
+            &db_path,
+            &crate::tokens::LogDirs {
+                claude: vec![logs],
+                codex: vec![],
+            },
+        )
+        .unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let history = crate::history::History::open(&db_path).unwrap();
+        assert_eq!(history.token_totals("2026-12-28").unwrap()[0].total, 12);
+        assert!(!stuck.is_finished());
+
+        // 허용을 누른 것처럼 풀어 주면 합치기도 끝난다 (깨진 파일이라 건너뛴다)
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&fifo)
+            .unwrap()
+            .write_all(b"not json")
+            .unwrap();
+        assert!(stuck.join().unwrap().is_ok());
     }
 
     #[test]

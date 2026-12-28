@@ -56,6 +56,9 @@ pub struct AppState {
     pub summary: Mutex<Summary>,
     /// 토큰 집계가 겹치지 않게 잡는 자물쇠. 안에는 마지막으로 집계를 마친 시각.
     pub token_scan: tokio::sync::Mutex<Option<std::time::Instant>>,
+    /// iCloud Drive 합치기가 겹치지 않게 잡는 자물쇠. 토큰 집계와 따로 둔다
+    /// (합치기가 iCloud 접근 허용 창에 막혀 있어도 집계는 계속되게).
+    pub sync_running: tokio::sync::Mutex<()>,
     /// 마지막으로 메뉴바에 그린 내용. 같으면 다시 그리지 않는다.
     pub menubar_model: Mutex<Option<crate::menubar::MenubarModel>>,
     /// 계정별로 "로그인 필요"가 연속으로 몇 번 나왔는지 (로그인 만료 알림용)

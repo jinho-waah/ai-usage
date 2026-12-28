@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage"
-version = "0.1.0"
+version = "0.1.1"
 description = "macOS menu bar app that shows Claude / Codex usage limits"
 edition = "2024"
 

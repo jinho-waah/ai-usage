@@ -401,22 +401,13 @@ pub async fn refresh_tokens(app: &AppHandle, min_gap: std::time::Duration) {
     publish(app);
 
     let db_path = state.db_path.clone();
-    let sync_plan = sync_plan(&state);
     let started = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let report = tokens::scan(&db_path, &tokens::LogDirs::default_locations());
-        // 로그를 센 뒤에 합친다 (방금 센 것까지 내보내도록)
-        let devices = run_sync(&db_path, sync_plan);
-        report.map(|report| (report, devices))
+        tokens::scan(&db_path, &tokens::LogDirs::default_locations())
     })
     .await
     .map_err(|error| error.to_string())
     .and_then(|result| result);
-    let synced_devices = result
-        .as_ref()
-        .map(|(_, devices)| devices.clone())
-        .unwrap_or_default();
-    let result = result.map(|(report, _)| report);
     match &result {
         Ok(report) => dev_log!(
             "토큰 집계 끝: 파일 {}개, Claude {}건, Codex {}건, {:.1}초",
@@ -428,28 +419,58 @@ pub async fn refresh_tokens(app: &AppHandle, min_gap: std::time::Duration) {
         Err(error) => eprintln!("[ai-usage] 토큰 집계 실패: {error}"),
     }
     *last_scan = Some(std::time::Instant::now());
+    drop(last_scan);
 
+    update_token_summary(&state);
+    state.summary.lock().unwrap().tokens_scanning = false;
+    publish(app);
+
+    // 로그를 센 뒤에 합친다 (방금 센 것까지 내보내도록). 합치기는 따로 돌린다:
+    // iCloud Drive 접근 허용 창이 떠 있으면 macOS 가 그 폴더 읽기·쓰기를 답할 때까지 붙잡아 두는데,
+    // 그동안에도 토큰 집계는 계속돼야 한다.
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move { sync_now(&handle).await });
+}
+
+/// DB 의 토큰 합계(다른 Mac 몫 포함)를 요약에 넣는다.
+fn update_token_summary(state: &AppState) {
+    let Some(history) = &state.history else {
+        return;
+    };
     let local_now = chrono::Local::now();
-    let (totals, model_sums) = state
-        .history
-        .as_ref()
-        .map(|history| {
-            let today = local_now.format("%Y-%m-%d").to_string();
-            let month_start = local_now.format("%Y-%m-01").to_string();
-            (
-                history.token_totals(&today).unwrap_or_default(),
-                history
-                    .token_sums_by_model(&month_start)
-                    .unwrap_or_default(),
-            )
-        })
+    let today = local_now.format("%Y-%m-%d").to_string();
+    let month_start = local_now.format("%Y-%m-01").to_string();
+    let totals = history.token_totals(&today).unwrap_or_default();
+    let model_sums = history
+        .token_sums_by_model(&month_start)
         .unwrap_or_default();
-    {
-        let mut summary = state.summary.lock().unwrap();
-        summary.tokens = brand_tokens(totals, &model_sums);
-        summary.tokens_scanning = false;
-        summary.synced_devices = synced_devices;
-    }
+    state.summary.lock().unwrap().tokens = brand_tokens(totals, &model_sums);
+}
+
+/// 합치기가 이보다 오래 걸리면 진단 로그에 남긴다 (보통 iCloud Drive 접근 허용 창을 기다리는 중)
+const SLOW_SYNC: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// iCloud Drive 로 합친다. 이미 합치는 중이면(허용 창에 막혀 있는 등) 그냥 돌아간다.
+async fn sync_now(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Ok(_running) = state.sync_running.try_lock() else {
+        return;
+    };
+    let db_path = state.db_path.clone();
+    let plan = sync_plan(&state);
+    let started = std::time::Instant::now();
+    let mut task = tauri::async_runtime::spawn_blocking(move || run_sync(&db_path, plan));
+    let devices = match tokio::time::timeout(SLOW_SYNC, &mut task).await {
+        Ok(joined) => joined.unwrap_or_default(),
+        Err(_) => {
+            diag_log!("sync: iCloud Drive 응답을 기다리는 중 (접근 허용 창이 떠 있을 수 있음)");
+            let devices = task.await.unwrap_or_default();
+            diag_log!("sync: {:.0}초 만에 끝남", started.elapsed().as_secs_f64());
+            devices
+        }
+    };
+    update_token_summary(&state);
+    state.summary.lock().unwrap().synced_devices = devices;
     publish(app);
 }
 
