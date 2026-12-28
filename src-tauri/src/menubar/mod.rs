@@ -185,13 +185,20 @@ mod tests {
         // 모든 계정을 이름 라벨로 바꿔서, 빨강이 아니면 단색(템플릿)이 되게 한다.
         for account in &mut snapshot.accounts {
             account.label.kind = LabelKind::Name;
-            for window in [&mut account.weekly, &mut account.session].into_iter().flatten() {
+            for window in [&mut account.weekly, &mut account.session]
+                .into_iter()
+                .flatten()
+            {
                 window.ahead_of_pace = false;
             }
         }
         let set_used = |snapshot: &mut Snapshot, index: usize, percent: f64| {
             let account = &mut snapshot.accounts[index];
-            let window = account.weekly.as_mut().or(account.session.as_mut()).unwrap();
+            let window = account
+                .weekly
+                .as_mut()
+                .or(account.session.as_mut())
+                .unwrap();
             window.used_percent = percent;
         };
         set_used(&mut snapshot, 0, 97.0);
@@ -199,13 +206,19 @@ mod tests {
         set_used(&mut snapshot, 2, 12.0);
         let model = MenubarModel::from_snapshot(&snapshot, &Settings::default());
         assert!(!model.items[0].exhausted, "3% 남음은 아직 다 쓴 게 아님");
-        assert!(!model.items[1].exhausted, "99.4% 는 \"1% 남음\"으로 보이므로 아님");
+        assert!(
+            !model.items[1].exhausted,
+            "99.4% 는 \"1% 남음\"으로 보이므로 아님"
+        );
         assert!(model.is_monochrome());
 
         set_used(&mut snapshot, 1, 100.0);
         let model = MenubarModel::from_snapshot(&snapshot, &Settings::default());
         assert!(model.items[1].exhausted);
-        assert!(model.is_monochrome(), "흐리게 그릴 뿐 색은 없으므로 여전히 단색 이미지");
+        assert!(
+            model.is_monochrome(),
+            "흐리게 그릴 뿐 색은 없으므로 여전히 단색 이미지"
+        );
     }
 
     #[test]

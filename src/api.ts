@@ -17,6 +17,7 @@ import type {
   LoginItemState,
   Settings,
   Snapshot,
+  SyncInfo,
 } from "./types";
 
 const inApp = isTauri();
@@ -37,6 +38,12 @@ export function setLoginItem(enabled: boolean): Promise<LoginItemState> {
   if (inApp) return invoke<LoginItemState>("set_login_item", { enabled });
   browserLoginItem = { ...browserLoginItem, enabled };
   return Promise.resolve(browserLoginItem);
+}
+
+// ───────── 다른 Mac 과 합치기 (iCloud Drive) ─────────
+
+export function getSyncInfo(): Promise<SyncInfo> {
+  return inApp ? invoke<SyncInfo>("get_sync_info") : Promise.resolve({ available: true, devices: [] });
 }
 
 // ───────── 히스토리 창 ─────────

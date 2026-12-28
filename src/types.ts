@@ -157,6 +157,8 @@ export interface Summary {
   tokens: BrandTokens[];
   /** 로그를 집계하는 중 */
   tokensScanning: boolean;
+  /** iCloud Drive 로 합쳐진 다른 Mac 들의 이름. 비어 있으면 이 Mac 의 기록만 */
+  syncedDevices: string[];
   services: ServiceStatus[];
 }
 
@@ -229,4 +231,14 @@ export interface Settings {
   percentMode: PercentMode;
   /** 한도 알림: 주간·5시간 한도를 이만큼(%) 쓰면 알린다. 0 이면 끔 */
   limitAlertPercent: number;
+  /** iCloud Drive 로 다른 Mac 의 기록과 합치기 */
+  syncIcloud: boolean;
+}
+
+/** 설정 화면의 "다른 Mac 과 합치기" 상태 */
+export interface SyncInfo {
+  /** 이 Mac 에서 iCloud Drive 를 쓰고 있는지 */
+  available: boolean;
+  /** 합쳐진 다른 Mac 들 */
+  devices: string[];
 }

@@ -401,13 +401,22 @@ pub async fn refresh_tokens(app: &AppHandle, min_gap: std::time::Duration) {
     publish(app);
 
     let db_path = state.db_path.clone();
+    let sync_plan = sync_plan(&state);
     let started = std::time::Instant::now();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        tokens::scan(&db_path, &tokens::LogDirs::default_locations())
+        let report = tokens::scan(&db_path, &tokens::LogDirs::default_locations());
+        // 로그를 센 뒤에 합친다 (방금 센 것까지 내보내도록)
+        let devices = run_sync(&db_path, sync_plan);
+        report.map(|report| (report, devices))
     })
     .await
     .map_err(|error| error.to_string())
     .and_then(|result| result);
+    let synced_devices = result
+        .as_ref()
+        .map(|(_, devices)| devices.clone())
+        .unwrap_or_default();
+    let result = result.map(|(report, _)| report);
     match &result {
         Ok(report) => dev_log!(
             "토큰 집계 끝: 파일 {}개, Claude {}건, Codex {}건, {:.1}초",
@@ -439,8 +448,89 @@ pub async fn refresh_tokens(app: &AppHandle, min_gap: std::time::Duration) {
         let mut summary = state.summary.lock().unwrap();
         summary.tokens = brand_tokens(totals, &model_sums);
         summary.tokens_scanning = false;
+        summary.synced_devices = synced_devices;
     }
     publish(app);
+}
+
+/// 이번 집계 때 iCloud Drive 로 합칠지와 그때 쓸 정보
+enum SyncPlan {
+    /// 설정에서 꺼 둠: 예전에 들여온 것이 있으면 지운다
+    Off,
+    /// 켰지만 이 Mac 에 iCloud Drive 가 없다
+    Unavailable,
+    On {
+        dir: std::path::PathBuf,
+        device_name: String,
+        /// (계정 ID, 두 Mac 에서 같은 계정을 알아보는 값)
+        accounts: Vec<(String, String)>,
+    },
+}
+
+fn sync_plan(state: &AppState) -> SyncPlan {
+    if !state.settings.lock().unwrap().sync_icloud {
+        return SyncPlan::Off;
+    }
+    let Some(dir) = crate::sync::default_dir() else {
+        return SyncPlan::Unavailable;
+    };
+    let data = state.account_data.lock().unwrap().clone();
+    let accounts = state
+        .accounts()
+        .iter()
+        .filter_map(|account| {
+            // Claude 는 계정에 저장한 이메일, Codex 는 조회할 때 로그인 파일에서 읽은 이메일
+            let email = data
+                .get(&account.id)
+                .and_then(|data| data.email.clone())
+                .or_else(|| account.email.clone());
+            crate::sync::account_key(account, email.as_deref()).map(|key| (account.id.clone(), key))
+        })
+        .collect();
+    SyncPlan::On {
+        dir,
+        device_name: crate::sync::device_name(),
+        accounts,
+    }
+}
+
+/// 합치고, 합쳐진 다른 Mac 들의 이름을 돌려준다. (별도 스레드에서)
+fn run_sync(db_path: &std::path::Path, plan: SyncPlan) -> Vec<String> {
+    let mut connection = match rusqlite::Connection::open(db_path) {
+        Ok(connection) => connection,
+        Err(error) => {
+            diag_log!("sync: DB 를 열지 못함: {error}");
+            return Vec::new();
+        }
+    };
+    match plan {
+        SyncPlan::Off => {
+            if let Err(error) = crate::sync::forget_remote(&connection) {
+                diag_log!("sync: 들여온 기록을 지우지 못함: {error}");
+            }
+            Vec::new()
+        }
+        SyncPlan::Unavailable => {
+            diag_log!("sync: iCloud Drive 를 찾지 못해 합치지 않음");
+            Vec::new()
+        }
+        SyncPlan::On {
+            dir,
+            device_name,
+            accounts,
+        } => match crate::sync::sync(&mut connection, &dir, &device_name, &accounts) {
+            Ok(report) => {
+                if report.imported_samples > 0 {
+                    dev_log!("sync: 사용률 기록 {}개를 들여옴", report.imported_samples);
+                }
+                report.devices
+            }
+            Err(error) => {
+                diag_log!("sync: 합치지 못함: {error}");
+                Vec::new()
+            }
+        },
+    }
 }
 
 /// Claude·OpenAI 상태 페이지를 확인한다. 그 제공자의 계정이 있을 때만. (5분마다)

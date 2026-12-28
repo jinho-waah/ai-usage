@@ -38,6 +38,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 plist = "1"
 # macOS 알림 (로그인 만료, 서비스 장애)
 tauri-plugin-notification = "2"
+# 기기 간 합치기: 계정 이메일을 그대로 올리지 않고 해시로 바꿔 계정을 맞춘다
+sha2 = "0.10"
 
 # macOS 전용: AppKit(메뉴바 아이콘 그리기)·WebKit(계정 웹뷰)을 Rust에서 직접 부르기 위한 바인딩
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -5,6 +5,7 @@ import {
   addCodexAccount,
   getApiCostInfo,
   getLoginItem,
+  getSyncInfo,
   importLegacyHistory,
   listLegacyProfiles,
   moveAccount,
@@ -17,7 +18,7 @@ import {
 } from "../api";
 import { formatAsOf, formatDateRange, formatUsd, t } from "../i18n";
 import { PALETTE } from "../palette";
-import type { Account, ApiCostInfo, LabelKind, LegacyProfile, LoginItemState, Settings } from "../types";
+import type { Account, ApiCostInfo, LabelKind, LegacyProfile, LoginItemState, Settings, SyncInfo } from "../types";
 import { ChevronIcon } from "./Icons";
 import { LabelBadge } from "./LabelBadge";
 import { Segmented } from "./Segmented";
@@ -91,10 +92,56 @@ export function SettingsView({ settings, accounts, onChange, onBack }: SettingsV
         <p className="setting-help">{t("limitAlertHelp")}</p>
       </section>
 
+      <SyncSection enabled={settings.syncIcloud} onChange={(syncIcloud) => onChange({ ...settings, syncIcloud })} />
+
       <StartupSection />
 
       <LegacyImportSection accounts={accounts} />
     </div>
+  );
+}
+
+/** 다른 Mac 과 합치기 (iCloud Drive) */
+function SyncSection({ enabled, onChange }: { enabled: boolean; onChange: (enabled: boolean) => void }) {
+  const [info, setInfo] = useState<SyncInfo | null>(null);
+
+  // 켠 뒤 첫 합치기가 끝나면 합쳐진 Mac 이 나타나도록 잠깐씩 다시 물어본다
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => getSyncInfo().then((next) => !cancelled && setInfo(next));
+    load();
+    const timer = window.setInterval(load, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [enabled]);
+
+  if (!info) return null;
+
+  return (
+    <section className="setting">
+      <div className="setting-title">{t("sync")}</div>
+      <label className={`switch-row${info.available || enabled ? "" : " disabled"}`}>
+        <span>{t("syncIcloud")}</span>
+        <input
+          type="checkbox"
+          role="switch"
+          className="switch"
+          checked={enabled}
+          disabled={!info.available && !enabled}
+          onChange={(event) => onChange(event.target.checked)}
+        />
+      </label>
+      {!info.available && <p className="error-text">{t("syncUnavailable")}</p>}
+      {enabled && info.available && (
+        <p className="setting-help">
+          {info.devices.length > 0 ? t("syncDevices", { names: info.devices.join(", ") }) : t("syncWaiting")}
+        </p>
+      )}
+      <p className="setting-help">{t("syncHelp")}</p>
+      <p className="setting-help">{t("syncPrivacy")}</p>
+    </section>
   );
 }
 

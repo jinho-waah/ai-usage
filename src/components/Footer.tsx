@@ -21,7 +21,7 @@ export function Footer({ summary, updatedAt, now, onQuit }: FooterProps) {
       {hasSummary && (
         <div className="summary">
           {summary.tokens.map((brand) => (
-            <TokenRow key={brand.provider} brand={brand} />
+            <TokenRow key={brand.provider} brand={brand} syncedDevices={summary.syncedDevices} />
           ))}
           {showScanning && <div className="summary-note">{t("tokensScanning")}</div>}
           {summary.services.length > 0 && (
@@ -56,7 +56,7 @@ export function Footer({ summary, updatedAt, now, onQuit }: FooterProps) {
 }
 
 /** "Claude 누적  24.8억 토큰" 한 줄. 누르면 오늘·입력·출력·캐시 내역이 펼쳐진다. */
-function TokenRow({ brand }: { brand: BrandTokens }) {
+function TokenRow({ brand, syncedDevices }: { brand: BrandTokens; syncedDevices: string[] }) {
   const [open, setOpen] = useState(false);
   const label = brand.provider === "claude" ? t("tokensClaude") : t("tokensCodex");
 
@@ -94,7 +94,17 @@ function TokenRow({ brand }: { brand: BrandTokens }) {
               <span className="summary-value">{value}</span>
             </div>
           ))}
-          {brand.since && <div className="summary-note">{t("tokensSince", { date: formatDay(brand.since) })}</div>}
+          {brand.since && (
+            <div className="summary-note">
+              {syncedDevices.length > 0
+                ? t("tokensSinceSynced", {
+                    date: formatDay(brand.since),
+                    count: syncedDevices.length + 1,
+                    names: syncedDevices.join(", "),
+                  })
+                : t("tokensSince", { date: formatDay(brand.since) })}
+            </div>
+          )}
           {brand.apiCostTotalUsd !== null && <div className="summary-note">{t("apiEquivNote")}</div>}
           {brand.unpricedTokens > 0 && (
             <div className="summary-note">{t("apiEquivUnpriced", { count: formatCount(brand.unpricedTokens) })}</div>

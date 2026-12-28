@@ -77,6 +77,12 @@ pub struct ModelTokenSums {
     pub total: u64,
 }
 
+/// 이 Mac 의 토큰 기록과 다른 Mac 에서 합쳐 온 기록을 함께 읽는 하위 쿼리 (합계를 낼 때 쓴다)
+const ALL_TOKEN_USAGE: &str =
+    "SELECT provider, day, model, input, output, cache_write, cache_read, reasoning, total, cache_write_1h FROM token_usage
+     UNION ALL
+     SELECT provider, day, model, input, output, cache_write, cache_read, reasoning, total, cache_write_1h FROM remote_token_usage";
+
 /// DB 표를 만든다. 사용률 기록(History)과 토큰 집계(tokens.rs)가 같은 파일을 쓰므로 한곳에서 정의한다.
 pub fn ensure_schema(connection: &Connection) -> Result<(), String> {
     connection
@@ -132,6 +138,31 @@ pub fn ensure_schema(connection: &Connection) -> Result<(), String> {
                  path    TEXT PRIMARY KEY,
                  offset  INTEGER NOT NULL,
                  context TEXT NOT NULL DEFAULT ''   -- Codex: 이어서 읽을 때 필요한 세션·모델·폴더
+             );
+             -- 다른 Mac 이 iCloud Drive 로 보내 온 토큰 합계 (sync.rs). 그 Mac 의 파일을 읽을 때마다 통째로 바꾼다.
+             -- 이 Mac 의 기록(token_usage)과 섞지 않아야 다시 내보낼 때 남의 것이 끼지 않는다.
+             CREATE TABLE IF NOT EXISTS remote_token_usage (
+                 device      TEXT NOT NULL,       -- 보낸 Mac 의 ID
+                 provider    TEXT NOT NULL,
+                 day         TEXT NOT NULL,
+                 hour        INTEGER NOT NULL,
+                 model       TEXT NOT NULL,
+                 project     TEXT NOT NULL,
+                 session     TEXT NOT NULL,
+                 input       INTEGER NOT NULL DEFAULT 0,
+                 output      INTEGER NOT NULL DEFAULT 0,
+                 cache_write INTEGER NOT NULL DEFAULT 0,
+                 cache_read  INTEGER NOT NULL DEFAULT 0,
+                 reasoning   INTEGER NOT NULL DEFAULT 0,
+                 total       INTEGER NOT NULL DEFAULT 0,
+                 cache_write_1h INTEGER,
+                 PRIMARY KEY (device, provider, day, hour, model, project, session)
+             );
+             -- 합쳐진 다른 Mac 들
+             CREATE TABLE IF NOT EXISTS sync_devices (
+                 device_id  TEXT PRIMARY KEY,
+                 name       TEXT NOT NULL,
+                 updated_at TEXT NOT NULL         -- 그 Mac 이 파일을 마지막으로 쓴 시각 (UTC ISO8601)
              );",
         )
         .map_err(|error| error.to_string())?;
@@ -213,14 +244,14 @@ impl History {
     pub fn token_sums_by_model(&self, month_start: &str) -> Result<Vec<ModelTokenSums>, String> {
         let connection = self.connection.lock().unwrap();
         let mut statement = connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT provider, model, day >= ?1 AS this_month,
                         SUM(input), SUM(output),
                         SUM(cache_write - COALESCE(cache_write_1h, cache_write)),
                         SUM(COALESCE(cache_write_1h, cache_write)),
                         SUM(cache_read), SUM(total)
-                 FROM token_usage GROUP BY provider, model, this_month",
-            )
+                 FROM ({ALL_TOKEN_USAGE}) GROUP BY provider, model, this_month"
+            ))
             .map_err(|error| error.to_string())?;
         let count = |row: &rusqlite::Row, index: usize| -> rusqlite::Result<u64> {
             Ok(row.get::<_, i64>(index)?.max(0) as u64)
@@ -249,12 +280,12 @@ impl History {
     pub fn token_totals(&self, today: &str) -> Result<Vec<BrandTokenTotals>, String> {
         let connection = self.connection.lock().unwrap();
         let mut statement = connection
-            .prepare(
+            .prepare(&format!(
                 "SELECT provider, SUM(input), SUM(output), SUM(cache_write), SUM(cache_read),
                         SUM(reasoning), SUM(total), MIN(day),
                         SUM(CASE WHEN day = ?1 THEN total ELSE 0 END)
-                 FROM token_usage GROUP BY provider ORDER BY provider",
-            )
+                 FROM ({ALL_TOKEN_USAGE}) GROUP BY provider ORDER BY provider"
+            ))
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map(params![today], |row| {

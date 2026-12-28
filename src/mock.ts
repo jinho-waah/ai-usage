@@ -183,6 +183,7 @@ export function mockSnapshot(): Snapshot {
         },
       ],
       tokensScanning: false,
+      syncedDevices: [],
       services: [
         { name: "Claude", state: "operational" },
         { name: "OpenAI", state: "operational" },
@@ -193,7 +194,7 @@ export function mockSnapshot(): Snapshot {
 }
 
 export function mockSettings(): Settings {
-  return { menubarStyle: "bars", percentMode: "remaining", limitAlertPercent: 90 };
+  return { menubarStyle: "bars", percentMode: "remaining", limitAlertPercent: 90, syncIcloud: false };
 }
 
 export function mockAccounts(): Account[] {

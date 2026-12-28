@@ -43,6 +43,7 @@ mod refresh;
 mod services;
 mod settings;
 mod state;
+mod sync;
 mod tokens;
 #[cfg(target_os = "macos")]
 mod webview_js;
@@ -97,10 +98,46 @@ fn get_settings(app: AppHandle) -> Settings {
 fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let state = app.state::<AppState>();
     settings::save(&state.settings_path, &settings)?;
-    *state.settings.lock().unwrap() = settings.clone();
+    let sync_changed = {
+        let mut current = state.settings.lock().unwrap();
+        let changed = current.sync_icloud != settings.sync_icloud;
+        *current = settings.clone();
+        changed
+    };
     refresh::update_menubar(&app);
     refresh::emit_to_popover(&app, "settings-changed", &settings);
+    // 기기 간 합치기를 켜거나 끄면 바로 합치거나(켬) 들여온 것을 지운 뒤(끔) 합계를 다시 낸다
+    if sync_changed {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            refresh::refresh_tokens(&handle, Duration::ZERO).await;
+        });
+    }
     Ok(())
+}
+
+/// 설정 화면의 "다른 Mac 과 합치기" 칸에 보일 상태
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncInfo {
+    /// 이 Mac 에서 iCloud Drive 를 쓰고 있는지
+    available: bool,
+    /// 합쳐진 다른 Mac 들
+    devices: Vec<String>,
+}
+
+#[tauri::command]
+fn get_sync_info(app: AppHandle) -> SyncInfo {
+    SyncInfo {
+        available: sync::default_dir().is_some(),
+        devices: app
+            .state::<AppState>()
+            .summary
+            .lock()
+            .unwrap()
+            .synced_devices
+            .clone(),
+    }
 }
 
 #[tauri::command]
@@ -665,6 +702,7 @@ pub fn run() {
             get_history,
             open_history,
             get_login_item,
+            get_sync_info,
             set_login_item,
             resize_popover,
             hide_popover,

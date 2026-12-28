@@ -42,6 +42,8 @@ pub struct Settings {
     pub percent_mode: PercentMode,
     /// 한도 알림: 주간·5시간 한도를 이만큼(%) 쓰면 알린다. 0 이면 끔.
     pub limit_alert_percent: u8,
+    /// iCloud Drive 로 다른 Mac 의 토큰·사용률 기록과 합친다 (sync.rs). 기본은 끔.
+    pub sync_icloud: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +52,7 @@ impl Default for Settings {
             menubar_style: MenubarStyle::default(),
             percent_mode: PercentMode::default(),
             limit_alert_percent: DEFAULT_LIMIT_ALERT_PERCENT,
+            sync_icloud: false,
         }
     }
 }

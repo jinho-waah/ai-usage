@@ -314,6 +314,8 @@ pub struct Summary {
     pub tokens: Vec<BrandTokens>,
     /// 로그를 집계하는 중이면 true
     pub tokens_scanning: bool,
+    /// iCloud Drive 로 합쳐진 다른 Mac 들의 이름. 비어 있으면 이 Mac 의 기록만이다.
+    pub synced_devices: Vec<String>,
     pub services: Vec<ServiceStatus>,
 }
 

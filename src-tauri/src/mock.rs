@@ -169,6 +169,7 @@ pub fn snapshot(started_at: DateTime<Utc>, now: DateTime<Utc>) -> Snapshot {
                 },
             ],
             tokens_scanning: false,
+            synced_devices: Vec::new(),
             services: vec![
                 ServiceStatus {
                     name: "Claude".into(),
