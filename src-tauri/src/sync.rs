@@ -332,16 +332,16 @@ fn import_file(
     own_id: &str,
     accounts: &[(String, String)],
 ) -> Result<usize, String> {
-    let metadata = fs::metadata(path).map_err(|error| error.to_string())?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|elapsed| elapsed.as_millis())
-        .unwrap_or_default();
+    // 바뀌었는지는 내용의 해시로 본다 (수정 시각·크기는 같은데 내용만 바뀔 수 있다)
+    let text = fs::read(path).map_err(|error| error.to_string())?;
+    let digest: String = Sha256::digest(&text)
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     // 계정 목록이 바뀌면(새 계정에 로그인 등) 같은 파일이라도 다시 맞춰 봐야 한다
     let keys: Vec<&str> = accounts.iter().map(|(_, key)| key.as_str()).collect();
-    let stamp = format!("{modified}|{}|{}", metadata.len(), keys.join(","));
+    let stamp = format!("{digest}|{}", keys.join(","));
     let seen_key = format!(
         "sync-seen:{}",
         path.file_name().unwrap_or_default().to_string_lossy()
@@ -358,7 +358,6 @@ fn import_file(
         return Ok(0);
     }
 
-    let text = fs::read(path).map_err(|error| error.to_string())?;
     let file: DeviceFile = serde_json::from_slice(&text).map_err(|error| error.to_string())?;
     if file.format > FORMAT || file.device_id == own_id {
         return Ok(0);

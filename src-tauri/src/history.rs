@@ -77,11 +77,21 @@ pub struct ModelTokenSums {
     pub total: u64,
 }
 
-/// 이 Mac 의 토큰 기록과 다른 Mac 에서 합쳐 온 기록을 함께 읽는 하위 쿼리 (합계를 낼 때 쓴다)
+/// 이 Mac 의 토큰 기록과 다른 Mac 에서 합쳐 온 기록을 함께 읽는 하위 쿼리 (합계를 낼 때 쓴다).
+///
+/// 세션 ID 는 Mac 마다 따로 생기므로, 같은 칸(브랜드·날짜·시간·모델·폴더·세션)이 두 곳에 있으면
+/// 예전에 DB 를 옮기거나 합쳐서 같은 기록이 양쪽에 들어간 것이다. 그런 칸은 더하지 않고 큰 값 하나만 쓴다.
 const ALL_TOKEN_USAGE: &str =
-    "SELECT provider, day, model, input, output, cache_write, cache_read, reasoning, total, cache_write_1h FROM token_usage
-     UNION ALL
-     SELECT provider, day, model, input, output, cache_write, cache_read, reasoning, total, cache_write_1h FROM remote_token_usage";
+    "SELECT provider, day, model, MAX(input) AS input, MAX(output) AS output,
+            MAX(cache_write) AS cache_write, MAX(cache_read) AS cache_read,
+            MAX(reasoning) AS reasoning, MAX(total) AS total,
+            MAX(COALESCE(cache_write_1h, cache_write)) AS cache_write_1h
+     FROM (SELECT provider, day, hour, model, project, session, input, output, cache_write, cache_read,
+                  reasoning, total, cache_write_1h FROM token_usage
+           UNION ALL
+           SELECT provider, day, hour, model, project, session, input, output, cache_write, cache_read,
+                  reasoning, total, cache_write_1h FROM remote_token_usage)
+     GROUP BY provider, day, hour, model, project, session";
 
 /// DB 표를 만든다. 사용률 기록(History)과 토큰 집계(tokens.rs)가 같은 파일을 쓰므로 한곳에서 정의한다.
 pub fn ensure_schema(connection: &Connection) -> Result<(), String> {
@@ -708,6 +718,32 @@ mod tests {
             (this_month.input, this_month.output, this_month.cache_read),
             (11, 22, 5000)
         );
+    }
+
+    #[test]
+    fn rows_from_other_macs_add_up_but_the_same_session_counts_once() {
+        let history = History::in_memory().unwrap();
+        history
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO token_usage (provider, day, hour, model, project, session, input, output, cache_write, cache_read, reasoning, total, cache_write_1h)
+                 VALUES ('claude', '2026-12-20', 10, 'claude-opus-5-5', '/w', 'book', 0, 100, 0, 0, 0, 100, 0),
+                        ('claude', '2026-11-10', 9, 'claude-opus-5-5', '/w', 'old', 0, 30, 0, 0, 0, 30, 0);
+                 INSERT INTO remote_token_usage (device, provider, day, hour, model, project, session, input, output, cache_write, cache_read, reasoning, total, cache_write_1h)
+                 VALUES ('mini', 'claude', '2026-12-20', 11, 'claude-opus-5-5', '/w', 'mini', 0, 40, 0, 0, 0, 40, 0),
+                        -- 예전에 합쳐서 양쪽에 다 있는 세션 (맥미니 쪽이 조금 더 최신)
+                        ('mini', 'claude', '2026-11-10', 9, 'claude-opus-5-5', '/w', 'old', 0, 35, 0, 0, 0, 35, 0);",
+            )
+            .unwrap();
+        let totals = history.token_totals("2026-12-20").unwrap();
+        assert_eq!(totals.len(), 1);
+        assert_eq!(totals[0].total, 100 + 40 + 35);
+        assert_eq!(totals[0].today, 140);
+        let sums = history.token_sums_by_model("2026-12-01").unwrap();
+        let total: u64 = sums.iter().map(|sums| sums.total).sum();
+        assert_eq!(total, 175);
     }
 
     #[test]
